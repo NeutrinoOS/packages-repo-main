@@ -2,11 +2,29 @@
 SHELL := /bin/bash
 NEUTRINO_ROOT ?= ../../neutrino
 SUPPORT_ROOT ?= ../userspace-support
+ARCH ?= x86_64
+ifeq ($(ARCH),aarch64)
+NEUTRINO_TARGET ?= aarch64-elf
+NEUTRINO_SDK_DIR := build-aarch64
+NEWLIB_CC ?= aarch64-linux-gnu-gcc
+ifeq ($(origin CXX),default)
+CXX := aarch64-linux-gnu-g++
+endif
+PACKAGE_ARCH_FLAGS := -mno-outline-atomics
+PACKAGE_LEGACY_ARCH_FLAGS := $(PACKAGE_ARCH_FLAGS)
+PACKAGE_LINK_FLAGS := -Wl,-z,max-page-size=4096
+else ifeq ($(ARCH),x86_64)
 NEUTRINO_TARGET ?= x86_64-elf
-NEUTRINO_SYSROOT ?= $(abspath $(NEUTRINO_ROOT)/userspace/build/newlib-pie-sysroot)
+NEUTRINO_SDK_DIR := build
+PACKAGE_ARCH_FLAGS := -m64 -mno-red-zone -mno-avx -mno-avx512f
+PACKAGE_LEGACY_ARCH_FLAGS := $(PACKAGE_ARCH_FLAGS) -mno-mmx -mno-sse -mno-sse2
+else
+$(error Unsupported package ARCH '$(ARCH)')
+endif
+NEUTRINO_SYSROOT ?= $(abspath $(NEUTRINO_ROOT)/userspace/$(NEUTRINO_SDK_DIR)/newlib-pie-sysroot)
 NEUTRINO_TARGET_ROOT := $(NEUTRINO_SYSROOT)/$(NEUTRINO_TARGET)
-BUILD_DIR ?= build
-OUT_DIR ?= out
+BUILD_DIR ?= $(if $(filter x86_64,$(ARCH)),build,build-$(ARCH))
+OUT_DIR ?= $(if $(filter x86_64,$(ARCH)),out,out-$(ARCH))
 PACKAGE_DIR ?= package
 NEWLIB_CC ?= $(NEUTRINO_TARGET)-gcc
 CXX ?= g++
@@ -30,14 +48,14 @@ DEBUG_CFLAGS :=
 else
 DEBUG_CFLAGS := -g
 endif
-CFLAGS ?= -O2 $(DEBUG_CFLAGS) -ffreestanding -fno-builtin -fno-stack-protector -nostdlib -m64 -mno-red-zone -mno-avx -mno-avx512f -fPIE -std=c11 -Wall -Wextra -Wpedantic -isystem $(NEUTRINO_SYSROOT)/include -isystem $(NEUTRINO_TARGET_ROOT)/include
-CXXFLAGS ?= -std=c++20 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib -m64 -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-avx512f -fPIE -pie -fno-gnu-unique -Wall -Wextra -I$(SUPPORT_ROOT)/helpers -I$(SUPPORT_ROOT)/crt -I$(SUPPORT_ROOT)/libc/include -I$(NEUTRINO_ROOT)/shared/include
+CFLAGS ?= -O2 $(DEBUG_CFLAGS) -ffreestanding -fno-builtin -fno-stack-protector -nostdlib $(PACKAGE_ARCH_FLAGS) -fPIE -std=c11 -Wall -Wextra -Wpedantic -isystem $(NEUTRINO_SYSROOT)/include -isystem $(NEUTRINO_TARGET_ROOT)/include
+CXXFLAGS ?= -std=c++20 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib $(PACKAGE_LEGACY_ARCH_FLAGS) -fPIE -pie -fno-gnu-unique -Wall -Wextra -I$(SUPPORT_ROOT)/helpers -I$(SUPPORT_ROOT)/crt -I$(SUPPORT_ROOT)/libc/include -I$(NEUTRINO_ROOT)/shared/include
 .PHONY: all package clean
 all: $(PROGRAM_TARGETS)
 $(addprefix $(OUT_DIR)/,$(addsuffix .elf,$(C_PROGRAMS))): $(OUT_DIR)/%.elf: $(BUILD_DIR)/newlib/%.o $(NEWLIB_FILES) | $(OUT_DIR)
-	$(NEWLIB_CC) $(CFLAGS) -pie -Wl,--no-dynamic-linker,-z,noexecstack $(NEWLIB_CRT0) $< $(NEWLIB_LIBS) -o $@
+	$(NEWLIB_CC) $(CFLAGS) -pie $(PACKAGE_LINK_FLAGS) -Wl,--no-dynamic-linker,-z,noexecstack $(NEWLIB_CRT0) $< $(NEWLIB_LIBS) -o $@
 $(addprefix $(OUT_DIR)/,$(addsuffix .elf,$(CPP_PROGRAMS))): $(OUT_DIR)/%.elf: $(BUILD_DIR)/legacy/src/%.o $(LEGACY_CRT) $(LEGACY_LIBC_OBJECTS) | $(OUT_DIR)
-	$(CXX) $(CXXFLAGS) -Wl,--no-dynamic-linker $(LEGACY_CRT) $(LEGACY_LIBC_OBJECTS) $< -o $@
+	$(CXX) $(CXXFLAGS) $(PACKAGE_LINK_FLAGS) -Wl,--no-dynamic-linker $(LEGACY_CRT) $(LEGACY_LIBC_OBJECTS) $< -o $@
 package: $(PROGRAM_TARGETS) $(PACKAGE_DIR)/manifest.toml | $(OUT_DIR)
 	rm -rf $(PACKAGE_ROOT)
 	mkdir -p $(PACKAGE_ROOT)/binary $(PACKAGE_ROOT)/config $(PACKAGE_ROOT)/scripts
@@ -51,9 +69,15 @@ $(BUILD_DIR)/newlib/%.o: src/%.c $(NEWLIB_FILES)
 $(BUILD_DIR)/legacy/src/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+ifeq ($(ARCH),aarch64)
+$(BUILD_DIR)/legacy/crt0.o: $(SUPPORT_ROOT)/crt/aarch64.S
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+else
 $(BUILD_DIR)/legacy/crt0.o: $(SUPPORT_ROOT)/crt/crt0.s
 	@mkdir -p $(dir $@)
 	$(NASM) -f elf64 $< -o $@
+endif
 $(BUILD_DIR)/legacy/support/%.o: $(SUPPORT_ROOT)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@

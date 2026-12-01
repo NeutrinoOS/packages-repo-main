@@ -1,6 +1,6 @@
 PACKAGE := neupak
 PROGRAMS := neupak download
 SUPPORT_HELPERS := args text
-EXTRA_LIBS := ../libnet/library/libnet.so.0 ../bearssl/library/libbearssl.so.0
+EXTRA_LIBS = $(LIBNET_LIBRARY) $(BEARSSL_LIBRARY)
 
 include ../userspace-support/package.mk

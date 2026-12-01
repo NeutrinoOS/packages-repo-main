@@ -302,6 +302,7 @@ static inline long raw_syscall6(SystemCall num,
                                 long a4,
                                 long a5,
                                 long a6) {
+#if defined(__x86_64__)
     long ret;
     long cn = static_cast<long>(num);
     asm volatile("mov %5, %%r10\n\t"
@@ -313,6 +314,25 @@ static inline long raw_syscall6(SystemCall num,
                    "r"(a4), "r"(a5), "r"(a6)
                  : "rcx", "r11", "r10", "r8", "r9", "memory");
     return ret;
+#elif defined(__aarch64__)
+    register long x0 asm("x0") = a1;
+    register long x1 asm("x1") = a2;
+    register long x2 asm("x2") = a3;
+    register long x3 asm("x3") = a4;
+    register long x4 asm("x4") = a5;
+    register long x5 asm("x5") = a6;
+    register long x6 asm("x6") = 0;
+    register long x7 asm("x7") = 0;
+    register long x8 asm("x8") = static_cast<long>(num);
+    asm volatile("svc #0"
+                 : "+r"(x0)
+                 : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5),
+                   "r"(x6), "r"(x7), "r"(x8)
+                 : "cc", "memory");
+    return x0;
+#else
+#error "Neutrino raw syscalls are not implemented for this architecture"
+#endif
 }
 
 static inline long raw_syscall5(SystemCall num,

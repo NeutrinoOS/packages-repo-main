@@ -4,11 +4,9 @@ SHELL := /bin/bash
 
 NEUTRINO_ROOT ?= ../../neutrino
 SUPPORT_ROOT ?= ../userspace-support
+include $(SUPPORT_ROOT)/target.mk
 PACKAGE_DIR ?= package
-BUILD_DIR ?= build
-OUT_DIR ?= out
-
-CXX ?= g++
+PACKAGE_CRT_SOURCE := $(SUPPORT_ROOT)/crt/$(if $(filter aarch64,$(ARCH)),aarch64.S,crt0.s)
 NASM ?= nasm
 
 CRT_OBJECT := $(BUILD_DIR)/crt0.o
@@ -27,24 +25,32 @@ PACKAGE_ZIP := $(OUT_DIR)/$(PACKAGE).zip
 
 ASFLAGS ?= -f elf64
 CXXFLAGS ?= -std=c++20 -O2 -ffreestanding -fno-builtin -fno-stack-protector \
-            -nostdlib -m64 -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
-            -mno-avx -mno-avx512f -fPIE -pie -fno-gnu-unique -Wall -Wextra \
+            -nostdlib $(PACKAGE_ARCH_FLAGS) -fPIE -pie -fno-gnu-unique -Wall -Wextra \
             -I$(SUPPORT_ROOT)/helpers -I$(SUPPORT_ROOT)/crt -I$(SUPPORT_ROOT)/libc/include \
             -I$(NEUTRINO_ROOT)/shared/include -I../bearssl/include/bearssl \
             -I../libnet/include
 LDFLAGS ?= -Wl,--no-dynamic-linker
+LDFLAGS += $(PACKAGE_LINK_FLAGS)
 EXTRA_LIBS ?=
-LIBNET_LIBRARY ?= ../libnet/library/libnet.so.0
+
 
 .PHONY: all package clean
 .SECONDARY: $(PROGRAM_OBJECTS)
 
 all: $(PROGRAM_TARGETS)
 
-ifneq ($(filter $(LIBNET_LIBRARY),$(EXTRA_LIBS)),)
-$(PROGRAM_TARGETS): $(LIBNET_LIBRARY)
-$(LIBNET_LIBRARY):
-	$(MAKE) -C ../libnet
+# Resolve and build shared dependencies for the selected architecture.
+SELECTED_SHARED_LIBS := $(filter $(LIBNET_LIBRARY) $(BEARSSL_LIBRARY),$(EXTRA_LIBS))
+.PHONY: shared-dependencies
+shared-dependencies:
+ifneq ($(filter $(LIBNET_LIBRARY),$(SELECTED_SHARED_LIBS)),)
+	$(MAKE) -C ../libnet ARCH=$(ARCH) BUILD_DIR=$(PACKAGE_DEPENDENCY_BUILD_DIR) OUT_DIR=$(PACKAGE_DEPENDENCY_OUT_DIR) shared
+endif
+ifneq ($(filter $(BEARSSL_LIBRARY),$(SELECTED_SHARED_LIBS)),)
+	$(MAKE) -C ../bearssl ARCH=$(ARCH) BUILD_DIR=$(PACKAGE_DEPENDENCY_BUILD_DIR) OUT_DIR=$(PACKAGE_DEPENDENCY_OUT_DIR) shared
+endif
+ifneq ($(strip $(SELECTED_SHARED_LIBS)),)
+$(PROGRAM_TARGETS): shared-dependencies
 endif
 
 $(OUT_DIR)/%.elf: $(BUILD_DIR)/src/%.o $(CRT_OBJECT) $(LIBC_OBJECTS) $(HELPER_OBJECTS) | $(OUT_DIR)
@@ -60,14 +66,18 @@ package: $(PROGRAM_TARGETS) $(PACKAGE_DIR)/manifest.toml | $(OUT_DIR)
 	rm -f $(PACKAGE_ZIP)
 	cd $(PACKAGE_ROOT) && zip -0 -r "$(abspath $(PACKAGE_ZIP))" manifest.toml binary config scripts $(PACKAGE_EXTRA_PATHS)
 
-$(BUILD_DIR)/crt0.o: $(SUPPORT_ROOT)/crt/crt0.s | $(BUILD_DIR)
+$(BUILD_DIR)/crt0.o: $(PACKAGE_CRT_SOURCE) $(SUPPORT_BUILD_MK) $(PACKAGE_TARGET_MK) | $(BUILD_DIR)
+ifeq ($(ARCH),aarch64)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+else
 	$(NASM) $(ASFLAGS) $< -o $@
+endif
 
-$(BUILD_DIR)/src/%.o: src/%.cpp $(SUPPORT_BUILD_MK) | $(BUILD_DIR)
+$(BUILD_DIR)/src/%.o: src/%.cpp $(SUPPORT_BUILD_MK) $(PACKAGE_TARGET_MK) | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD_DIR)/support/%.o: $(SUPPORT_ROOT)/%.cpp $(SUPPORT_BUILD_MK) | $(BUILD_DIR)
+$(BUILD_DIR)/support/%.o: $(SUPPORT_ROOT)/%.cpp $(SUPPORT_BUILD_MK) $(PACKAGE_TARGET_MK) | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
