@@ -1,15 +1,13 @@
 #include "e1000e.hpp"
 
 #include "drivers/driver_registry.hpp"
-#include "arch/x86_64/memory/paging.hpp"
-#include "arch/x86_64/percpu.hpp"
-#include "arch/x86_64/lapic.hpp"
+#include "drivers/device.hpp"
+#include "platform/cpu.hpp"
 #include "drivers/log/logging.hpp"
 #include "drivers/pci/pci.hpp"
 #include "kernel/interrupts.hpp"
 #include "kernel/module.hpp"
 #include "kernel/scheduler.hpp"
-#include "kernel/memory/physical_allocator.hpp"
 #include "kernel/sync.hpp"
 #include "lib/mem.hpp"
 #include "net/network.hpp"
@@ -149,8 +147,6 @@ constexpr uint16_t kPciPmcsrPowerStateMask = 0x0003u;
 constexpr uint16_t kPcieLinkControlAspmL0s = 0x0001u;
 constexpr uint16_t kPcieLinkControlAspmL1 = 0x0002u;
 
-constexpr uint64_t kMmioVirtBase = 0xFFFFE10020000000ull;
-constexpr size_t kMmioWindowSize = 2ull * 1024 * 1024;
 constexpr size_t kPageSize = 4096;
 constexpr size_t kRegisterWindowSize = 128ull * 1024;
 constexpr size_t kRingCount = 32;
@@ -334,10 +330,14 @@ struct DriverState {
     size_t tx_tail;
     RxDescriptor* rx_ring;
     TxDescriptor* tx_ring;
-    uint64_t rx_ring_phys;
-    uint64_t tx_ring_phys;
-    uint64_t rx_buffer_phys[kRingCount];
-    uint64_t tx_buffer_phys[kRingCount];
+    driver::DmaBuffer rx_ring_dma;
+    driver::DmaBuffer tx_ring_dma;
+    driver::DmaBuffer rx_buffers_dma[kRingCount];
+    driver::DmaBuffer tx_buffers_dma[kRingCount];
+    uint64_t rx_ring_bus;
+    uint64_t tx_ring_bus;
+    uint64_t rx_buffer_bus[kRingCount];
+    uint64_t tx_buffer_bus[kRingCount];
     uint8_t* rx_buffer_virt[kRingCount];
     uint8_t* tx_buffer_virt[kRingCount];
     uint32_t tx_submitted;
@@ -348,19 +348,16 @@ struct DriverState {
 };
 
 DriverState g_state{};
-uint64_t g_mmio_next_virt = kMmioVirtBase;
 sync::SpinLock g_tx_lock;
 
 void handle_interrupt();
 
 inline uint32_t mmio_read32(uint32_t offset) {
-    return *reinterpret_cast<volatile uint32_t*>(
-        const_cast<volatile uint8_t*>(g_state.regs) + offset);
+    return driver::read_mmio32(g_state.regs + offset);
 }
 
 inline void mmio_write32(uint32_t offset, uint32_t value) {
-    *reinterpret_cast<volatile uint32_t*>(
-        const_cast<volatile uint8_t*>(g_state.regs) + offset) = value;
+    driver::write_mmio32(g_state.regs + offset, value);
 }
 
 void mmio_flush() {
@@ -368,7 +365,7 @@ void mmio_flush() {
 }
 
 void cpu_relax() {
-    asm volatile("pause");
+    platform::cpu::relax();
 }
 
 const DeviceProfile* find_device_profile(uint16_t device_id) {
@@ -380,13 +377,7 @@ const DeviceProfile* find_device_profile(uint16_t device_id) {
     return nullptr;
 }
 
-uint64_t align_down_u64(uint64_t value, uint64_t alignment) {
-    return value & ~(alignment - 1);
-}
 
-uint64_t align_up_u64(uint64_t value, uint64_t alignment) {
-    return (value + alignment - 1) & ~(alignment - 1);
-}
 
 char hex_digit(uint8_t value) {
     return (value < 10) ? static_cast<char>('0' + value)
@@ -437,37 +428,7 @@ volatile uint8_t* map_bar_region(const pci::PciDevice& device, uint8_t bar_index
         return nullptr;
     }
 
-    uint64_t page_phys = align_down_u64(bar_base, kPageSize);
-    uint64_t page_end = align_up_u64(bar_base + kRegisterWindowSize, kPageSize);
-    size_t page_count = static_cast<size_t>((page_end - page_phys) / kPageSize);
-    if (page_count == 0) {
-        page_count = 1;
-    }
-
-    uint64_t virt_base = g_mmio_next_virt;
-    uint64_t virt_end = virt_base + static_cast<uint64_t>(page_count) * kPageSize;
-    if (virt_end - kMmioVirtBase > kMmioWindowSize) {
-        log_message(LogLevel::Warn,
-                    "e1000e: MMIO window exhausted while mapping BAR%u",
-                    static_cast<unsigned int>(bar_index));
-        return nullptr;
-    }
-
-    const uint64_t mmio_flags = PAGE_FLAG_WRITE | PAGE_FLAG_WRITE_THROUGH |
-                                PAGE_FLAG_CACHE_DISABLE | PAGE_FLAG_NO_EXECUTE;
-    for (size_t i = 0; i < page_count; ++i) {
-        uint64_t phys = page_phys + static_cast<uint64_t>(i) * kPageSize;
-        uint64_t virt = virt_base + static_cast<uint64_t>(i) * kPageSize;
-        if (!paging_map_page(virt, phys, mmio_flags)) {
-            log_message(LogLevel::Warn,
-                        "e1000e: failed to map MMIO page phys=%016llx",
-                        static_cast<unsigned long long>(phys));
-            return nullptr;
-        }
-    }
-
-    g_mmio_next_virt = virt_end;
-    return reinterpret_cast<volatile uint8_t*>(virt_base + (bar_base - page_phys));
+    return static_cast<volatile uint8_t*>(driver::map_mmio(bar_base, kRegisterWindowSize));
 }
 
 bool wait_for_mask_spins(uint32_t reg, uint32_t mask, uint32_t expected, uint32_t spins) {
@@ -487,7 +448,7 @@ void spin_delay(uint32_t spins) {
 }
 
 void dma_write_barrier() {
-    asm volatile("sfence" ::: "memory");
+    driver::dma_publish();
 }
 
 void prepare_pci_power_and_link(const pci::PciDevice& device,
@@ -691,21 +652,8 @@ bool quiesce_dma_for_release(const pci::PciDevice& device) {
     return requests_drained && bus_master_disabled;
 }
 
-uint64_t alloc_zeroed_pages(size_t page_count) {
-    if (page_count == 0) {
-        return 0;
-    }
-    uint64_t phys = memory::alloc_kernel_block_pages(page_count);
-    if (phys == 0) {
-        return 0;
-    }
-    void* virt = paging_phys_to_virt(phys);
-    if (virt == nullptr) {
-        memory::free_kernel_block(phys);
-        return 0;
-    }
-    memset(virt, 0, page_count * kPageSize);
-    return phys;
+uint64_t allocate_dma_pages(size_t pages, driver::DmaBuffer& buffer) {
+    return driver::allocate_dma(g_state.device, pages, buffer) ? buffer.device_address : 0;
 }
 
 size_t ring_page_count() {
@@ -714,25 +662,25 @@ size_t ring_page_count() {
 
 void release_dma_allocations() {
     for (size_t i = 0; i < kRingCount; ++i) {
-        if (g_state.rx_buffer_phys[i] != 0) {
-            memory::free_kernel_page(g_state.rx_buffer_phys[i]);
-            g_state.rx_buffer_phys[i] = 0;
+        if (g_state.rx_buffer_bus[i] != 0) {
+            driver::release_dma(g_state.rx_buffers_dma[i]);
+            g_state.rx_buffer_bus[i] = 0;
             g_state.rx_buffer_virt[i] = nullptr;
         }
-        if (g_state.tx_buffer_phys[i] != 0) {
-            memory::free_kernel_page(g_state.tx_buffer_phys[i]);
-            g_state.tx_buffer_phys[i] = 0;
+        if (g_state.tx_buffer_bus[i] != 0) {
+            driver::release_dma(g_state.tx_buffers_dma[i]);
+            g_state.tx_buffer_bus[i] = 0;
             g_state.tx_buffer_virt[i] = nullptr;
         }
     }
-    if (g_state.rx_ring_phys != 0) {
-        memory::free_kernel_block(g_state.rx_ring_phys);
-        g_state.rx_ring_phys = 0;
+    if (g_state.rx_ring_bus != 0) {
+        driver::release_dma(g_state.rx_ring_dma);
+        g_state.rx_ring_bus = 0;
         g_state.rx_ring = nullptr;
     }
-    if (g_state.tx_ring_phys != 0) {
-        memory::free_kernel_block(g_state.tx_ring_phys);
-        g_state.tx_ring_phys = 0;
+    if (g_state.tx_ring_bus != 0) {
+        driver::release_dma(g_state.tx_ring_dma);
+        g_state.tx_ring_bus = 0;
         g_state.tx_ring = nullptr;
     }
 }
@@ -778,21 +726,21 @@ void program_mac_address(const uint8_t mac[6]) {
 }
 
 bool setup_rx_ring() {
-    g_state.rx_ring_phys = alloc_zeroed_pages(ring_page_count());
-    if (g_state.rx_ring_phys == 0) {
+    g_state.rx_ring_bus = allocate_dma_pages(ring_page_count(), g_state.rx_ring_dma);
+    if (g_state.rx_ring_bus == 0) {
         log_message(LogLevel::Warn, "e1000e: failed to allocate RX descriptor ring");
         return false;
     }
 
-    g_state.rx_ring = static_cast<RxDescriptor*>(paging_phys_to_virt(g_state.rx_ring_phys));
+    g_state.rx_ring = static_cast<RxDescriptor*>(g_state.rx_ring_dma.data);
     if (g_state.rx_ring == nullptr) {
         log_message(LogLevel::Warn, "e1000e: failed to map RX descriptor ring");
         return false;
     }
 
     for (size_t i = 0; i < kRingCount; ++i) {
-        g_state.rx_buffer_phys[i] = memory::alloc_kernel_page();
-        if (g_state.rx_buffer_phys[i] == 0) {
+        g_state.rx_buffer_bus[i] = allocate_dma_pages(1, g_state.rx_buffers_dma[i]);
+        if (g_state.rx_buffer_bus[i] == 0) {
             log_message(LogLevel::Warn,
                         "e1000e: failed to allocate RX buffer %zu/%zu",
                         i,
@@ -800,7 +748,7 @@ bool setup_rx_ring() {
             return false;
         }
         g_state.rx_buffer_virt[i] =
-            static_cast<uint8_t*>(paging_phys_to_virt(g_state.rx_buffer_phys[i]));
+            static_cast<uint8_t*>(g_state.rx_buffers_dma[i].data);
         if (g_state.rx_buffer_virt[i] == nullptr) {
             log_message(LogLevel::Warn,
                         "e1000e: failed to map RX buffer %zu/%zu",
@@ -809,7 +757,7 @@ bool setup_rx_ring() {
             return false;
         }
         memset(g_state.rx_buffer_virt[i], 0, kPacketBufferSize);
-        g_state.rx_ring[i].buffer_addr = g_state.rx_buffer_phys[i];
+        g_state.rx_ring[i].buffer_addr = g_state.rx_buffer_bus[i];
         g_state.rx_ring[i].length = 0;
         g_state.rx_ring[i].checksum = 0;
         g_state.rx_ring[i].status = 0;
@@ -828,8 +776,8 @@ bool setup_rx_ring() {
                           : RXDCTL_PTHRESH | RXDCTL_HTHRESH |
                                 RXDCTL_WTHRESH | RXDCTL_THRESH_UNIT_DESC;
     mmio_write32(REG_RXDCTL0, rxdctl);
-    mmio_write32(REG_RDBAL0, static_cast<uint32_t>(g_state.rx_ring_phys & 0xFFFFFFFFu));
-    mmio_write32(REG_RDBAH0, static_cast<uint32_t>(g_state.rx_ring_phys >> 32));
+    mmio_write32(REG_RDBAL0, static_cast<uint32_t>(g_state.rx_ring_bus & 0xFFFFFFFFu));
+    mmio_write32(REG_RDBAH0, static_cast<uint32_t>(g_state.rx_ring_bus >> 32));
     mmio_write32(REG_RDLEN0, static_cast<uint32_t>(sizeof(RxDescriptor) * kRingCount));
     mmio_write32(REG_RDH0, 0);
     dma_write_barrier();
@@ -844,21 +792,21 @@ bool setup_rx_ring() {
 }
 
 bool setup_tx_ring() {
-    g_state.tx_ring_phys = alloc_zeroed_pages(ring_page_count());
-    if (g_state.tx_ring_phys == 0) {
+    g_state.tx_ring_bus = allocate_dma_pages(ring_page_count(), g_state.tx_ring_dma);
+    if (g_state.tx_ring_bus == 0) {
         log_message(LogLevel::Warn, "e1000e: failed to allocate TX descriptor ring");
         return false;
     }
 
-    g_state.tx_ring = static_cast<TxDescriptor*>(paging_phys_to_virt(g_state.tx_ring_phys));
+    g_state.tx_ring = static_cast<TxDescriptor*>(g_state.tx_ring_dma.data);
     if (g_state.tx_ring == nullptr) {
         log_message(LogLevel::Warn, "e1000e: failed to map TX descriptor ring");
         return false;
     }
 
     for (size_t i = 0; i < kRingCount; ++i) {
-        g_state.tx_buffer_phys[i] = memory::alloc_kernel_page();
-        if (g_state.tx_buffer_phys[i] == 0) {
+        g_state.tx_buffer_bus[i] = allocate_dma_pages(1, g_state.tx_buffers_dma[i]);
+        if (g_state.tx_buffer_bus[i] == 0) {
             log_message(LogLevel::Warn,
                         "e1000e: failed to allocate TX buffer %zu/%zu",
                         i,
@@ -866,7 +814,7 @@ bool setup_tx_ring() {
             return false;
         }
         g_state.tx_buffer_virt[i] =
-            static_cast<uint8_t*>(paging_phys_to_virt(g_state.tx_buffer_phys[i]));
+            static_cast<uint8_t*>(g_state.tx_buffers_dma[i].data);
         if (g_state.tx_buffer_virt[i] == nullptr) {
             log_message(LogLevel::Warn,
                         "e1000e: failed to map TX buffer %zu/%zu",
@@ -875,7 +823,7 @@ bool setup_tx_ring() {
             return false;
         }
         memset(g_state.tx_buffer_virt[i], 0, kPacketBufferSize);
-        g_state.tx_ring[i].buffer_addr = g_state.tx_buffer_phys[i];
+        g_state.tx_ring[i].buffer_addr = g_state.tx_buffer_bus[i];
         g_state.tx_ring[i].status = TXD_STAT_DD;
     }
 
@@ -889,8 +837,8 @@ bool setup_tx_ring() {
                           : TXDCTL_PTHRESH | TXDCTL_HTHRESH |
                                 TXDCTL_WTHRESH | TXDCTL_THRESH_UNIT_DESC;
     mmio_write32(REG_TXDCTL0, txdctl);
-    mmio_write32(REG_TDBAL0, static_cast<uint32_t>(g_state.tx_ring_phys & 0xFFFFFFFFu));
-    mmio_write32(REG_TDBAH0, static_cast<uint32_t>(g_state.tx_ring_phys >> 32));
+    mmio_write32(REG_TDBAL0, static_cast<uint32_t>(g_state.tx_ring_bus & 0xFFFFFFFFu));
+    mmio_write32(REG_TDBAH0, static_cast<uint32_t>(g_state.tx_ring_bus >> 32));
     mmio_write32(REG_TDLEN0, static_cast<uint32_t>(sizeof(TxDescriptor) * kRingCount));
     mmio_write32(REG_TDH0, 0);
     mmio_write32(REG_TDT0, 0);
@@ -1135,9 +1083,7 @@ bool init_device(const pci::PciDevice& device) {
         uint8_t vector = interrupts::allocate_vector();
         if (vector != 0 &&
             interrupts::register_vector(vector, handle_interrupt) &&
-            pci::enable_msi(device,
-                            vector,
-                            static_cast<uint8_t>(lapic::id()))) {
+            pci::enable_msi_current_cpu(device, vector)) {
             g_state.msi_enabled = true;
             g_state.interrupt_vector = vector;
             mmio_write32(REG_IMS, kInterruptMask);
@@ -1189,7 +1135,7 @@ void reap_tx() {
 
 void recycle_rx_descriptor(size_t index) {
     RxDescriptor& desc = g_state.rx_ring[index];
-    desc.buffer_addr = g_state.rx_buffer_phys[index];
+    desc.buffer_addr = g_state.rx_buffer_bus[index];
     desc.length = 0;
     desc.checksum = 0;
     desc.status = 0;
@@ -1210,10 +1156,11 @@ void service_device() {
     while (serviced < kRingCount) {
         RxDescriptor& desc = g_state.rx_ring[g_state.rx_index];
         uint8_t status = __atomic_load_n(&desc.status, __ATOMIC_ACQUIRE);
-        uint8_t errors = desc.errors;
         if ((status & RXD_STAT_DD) == 0) {
             break;
         }
+        driver::dma_consume();
+        const uint8_t errors = desc.errors;
         ++g_state.rx_desc_seen;
 
         size_t length = desc.length;
