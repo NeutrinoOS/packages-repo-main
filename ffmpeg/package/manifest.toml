@@ -1,5 +1,5 @@
 [ffmpeg]
-version = "0.5.4"
+version = "0.8.0"
 strategy = "over_root"
 description = "FFmpeg, FFplay, and FFprobe with shared development libraries"
-depends = ["sdl2", "bearssl", "ca-certificates"]
+depends = ["sdl2", "bearssl", "ca-certificates", "zlib"]

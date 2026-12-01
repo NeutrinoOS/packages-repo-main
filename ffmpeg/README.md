@@ -6,6 +6,7 @@ reusable shared libraries for Neutrino. The enabled surface includes:
 - local files plus IPv4 TCP, HTTP, and HTTPS inputs;
 - Matroska/WebM and MP4/MOV demuxing;
 - H.264, VP8, and VP9 video decoding;
+- PNG, JPEG/MJPEG, animated GIF, and static or animated WebP image decoding;
 - AAC and MP3 audio decoding;
 - MP4/MOV, ADTS, MP3, raw-video, and null output muxers;
 - SDL2 software-rendered playback through the Neutrino desktop or raw
@@ -27,11 +28,13 @@ Build the sibling Neutrino Newlib SDK first if it is not already available:
 make -C ../../neutrino/userspace newlib-sdk
 ```
 
-Build the sibling SDL2 and BearSSL packages, then build and validate FFmpeg:
+Build the sibling SDL2, BearSSL, and zlib packages, then build and validate
+FFmpeg:
 
 ```sh
 make -C ../sdl2
 make -C ../bearssl
+make -C ../zlib
 make
 make verify
 ```
@@ -69,10 +72,11 @@ scripts/
 The package also contains `libavdevice`, `libavfilter`, `libswresample`, and
 `libswscale`, each with its ABI-major filename and unversioned linker name.
 The tools depend on these packaged libraries, and `ffplay` additionally uses
-the separately packaged SDL2 shared object. HTTP uses Neutrino's POSIX socket
-compatibility layer; HTTPS additionally uses the separately packaged BearSSL
-shared object and the trust store from `ca-certificates`. The package manifest
-therefore depends on `sdl2`, `bearssl`, and `ca-certificates`.
+the separately packaged SDL2 shared object. PNG decoding uses the separately
+packaged zlib runtime. HTTP uses Neutrino's POSIX socket compatibility layer;
+HTTPS additionally uses the separately packaged BearSSL shared object and the
+trust store from `ca-certificates`. The package manifest therefore depends on
+`sdl2`, `bearssl`, `zlib`, and `ca-certificates`.
 
 The current POSIX network surface intentionally supports IPv4 TCP clients.
 Listening sockets, IPv6, and general UDP sockets return normal unsupported
@@ -83,3 +87,22 @@ errors until those transports are implemented.
 FFmpeg's license files are included with the upstream checkout under `src/`.
 The current minimal configuration reports LGPL 2.1-or-later; enabling
 additional components may change the resulting binary's licensing terms.
+
+
+## ARM64 builds
+
+Build the Neutrino SDK and the manifest dependencies for the same target, or
+use the main repository's package/live commands to resolve them automatically:
+
+```sh
+make packages TARGET=arm64 PACKAGES="ffmpeg"
+make run-live TARGET=arm64 PACKAGES="coreutils neupak network-tools system-tools ffmpeg"
+```
+
+Direct package builds accept `ARCH=aarch64`. They use the ARM64 SDK,
+`build-aarch64/`, `out-aarch64/`, and ARM64 SDL2, BearSSL and zlib stages.
+The generated compiler launcher preserves those SDK settings for upstream
+make invocations. Changes to the toolchain configuration or static SDK
+invalidate FFmpeg's object tree before reconfiguration. Package verification
+checks the target, loader-supported runtime relocations, dependency files,
+and unresolved symbols for both CPU architectures.
