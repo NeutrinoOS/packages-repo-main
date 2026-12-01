@@ -1,0 +1,3 @@
+label=Browser
+path=@sys/binary/browser.elf
+args=https://fartshots.org

@@ -1,0 +1,5 @@
+[graphical-browser]
+version = "0.6.0"
+strategy = "over_root"
+description = "Small graphical HTML and CSS browser for the Neutrino desktop"
+depends = ["base-system", "neutrino-ui", "bearssl", "ca-certificates", "ffmpeg", "libnet", "network-services"]
