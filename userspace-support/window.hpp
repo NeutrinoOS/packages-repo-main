@@ -25,8 +25,44 @@ public:
 
     bool open(uint32_t width, uint32_t height, const char* title,
               const char* surface_prefix = "neutrino.app.") {
+        return open_with_capacity(width, height, width, height, title,
+                                  surface_prefix, 0);
+    }
+
+    bool open_resizable(uint32_t width, uint32_t height,
+                        uint32_t maximum_width, uint32_t maximum_height,
+                        const char* title,
+                        const char* surface_prefix = "neutrino.app.") {
+        return open_with_capacity(width, height, maximum_width, maximum_height,
+                                  title, surface_prefix,
+                                  desktop_protocol::kFeaturePointer |
+                                      desktop_protocol::kFeatureResize);
+    }
+
+    bool commit_resize(uint32_t width, uint32_t height) {
+        if (!valid() || width == 0 || height == 0 ||
+            width > capacity_width_ || height > capacity_height_) return false;
+        desktop_protocol::ResizeCommitMessage message{
+            desktop_protocol::header(desktop_protocol::MessageType::ResizeCommit,
+                                     sizeof(message), id_, token_),
+            width, height};
+        if (descriptor_write(server_, &message, sizeof(message)) !=
+            static_cast<long>(sizeof(message))) return false;
+        width_ = width;
+        height_ = height;
+        return true;
+    }
+
+private:
+    bool open_with_capacity(uint32_t width, uint32_t height,
+                            uint32_t capacity_width, uint32_t capacity_height,
+                            const char* title, const char* surface_prefix,
+                            uint32_t features) {
         if (valid() || width == 0 || height == 0 || title == nullptr ||
-            surface_prefix == nullptr) return false;
+            surface_prefix == nullptr || capacity_width < width ||
+            capacity_height < height ||
+            capacity_width > desktop_protocol::kMaxSurfaceWidth ||
+            capacity_height > desktop_protocol::kMaxSurfaceHeight) return false;
 
         long registry = shared_memory_open(desktop_protocol::kRegistryName,
                                            sizeof(desktop_protocol::Registry));
@@ -78,7 +114,8 @@ public:
         surface_name[used] = '\0';
         append_decimal(surface_name, sizeof(surface_name), token_);
 
-        size_t surface_bytes = static_cast<size_t>(width) * height *
+        size_t surface_bytes = static_cast<size_t>(capacity_width) *
+                               capacity_height *
                                sizeof(uint32_t);
         long surface = shared_memory_open(surface_name, surface_bytes);
         descriptor_defs::SharedMemoryInfo surface_info{};
@@ -99,6 +136,7 @@ public:
         request.width = width;
         request.height = height;
         request.pixel_format = desktop_protocol::kPixelFormatArgb8888;
+        request.features = features;
         strlcpy(request.surface_name, surface_name, sizeof(request.surface_name));
         strlcpy(request.title, title, sizeof(request.title));
         if (descriptor_write(static_cast<uint32_t>(server), &request,
@@ -138,8 +176,12 @@ public:
         pixels_ = reinterpret_cast<uint32_t*>(surface_info.base);
         width_ = width;
         height_ = height;
+        capacity_width_ = capacity_width;
+        capacity_height_ = capacity_height;
         return true;
     }
+
+public:
 
     bool present(Rect damage) {
         if (!valid()) return false;
@@ -199,6 +241,7 @@ public:
         if (server_ != kInvalidDescriptor) descriptor_close(server_);
         server_ = events_ = surface_ = kInvalidDescriptor;
         id_ = width_ = height_ = 0;
+        capacity_width_ = capacity_height_ = 0;
         token_ = 0;
         pixels_ = nullptr;
         event_used_ = 0;
@@ -236,6 +279,8 @@ private:
     uint32_t id_ = 0;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
+    uint32_t capacity_width_ = 0;
+    uint32_t capacity_height_ = 0;
     uint64_t token_ = 0;
     uint32_t* pixels_ = nullptr;
     uint8_t event_bytes_[512]{};

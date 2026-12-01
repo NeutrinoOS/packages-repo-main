@@ -67,8 +67,10 @@ struct Window {
     uint32_t process;
     uint32_t event_pipe;
     uint32_t surface_handle;
+    uint32_t client_features;
     uint64_t token;
     const uint32_t* pixels;
+    size_t surface_capacity_bytes;
     uint32_t surface_width;
     uint32_t surface_height;
     uint32_t width;
@@ -906,6 +908,32 @@ void send_close(Window& window) {
     (void)descriptor_write(window.event_pipe, &message, sizeof(message));
 }
 
+void send_resize(Window& window) {
+    if ((window.client_features & desktop_protocol::kFeatureResize) == 0) return;
+    desktop_protocol::ResizeMessage message{
+        desktop_protocol::header(desktop_protocol::MessageType::Resize,
+                                 sizeof(message), window.id, window.token),
+        window.width, window.height};
+    (void)descriptor_write(window.event_pipe, &message, sizeof(message));
+}
+
+void send_pointer(Window& window, const descriptor_defs::MouseEvent& event,
+                  bool pressed, bool released) {
+    if ((window.client_features & desktop_protocol::kFeaturePointer) == 0) return;
+    Rect content = neutrino::ui::window_chrome(
+        window.x, window.y, static_cast<int32_t>(window.width),
+        static_cast<int32_t>(window.height)).content;
+    if (!neutrino::ui::contains(content, g_cursor_x, g_cursor_y)) return;
+    desktop_protocol::PointerMessage message{
+        desktop_protocol::header(desktop_protocol::MessageType::Pointer,
+                                 sizeof(message), window.id, window.token),
+        g_cursor_x - content.x, g_cursor_y - content.y,
+        static_cast<int32_t>(event.dx), -static_cast<int32_t>(event.dy),
+        event.buttons,
+        desktop_protocol::pointer_flags(pressed, released, event.wheel)};
+    (void)descriptor_write(window.event_pipe, &message, sizeof(message));
+}
+
 void remove_window(uint32_t index) {
     if (index >= g_windows.size()) return;
     descriptor_close(g_windows[index].event_pipe);
@@ -986,8 +1014,10 @@ void handle_create(const desktop_protocol::CreateMessage& message) {
     window.process = message.process_id;
     window.event_pipe = static_cast<uint32_t>(reply);
     window.surface_handle = static_cast<uint32_t>(surface);
+    window.client_features = message.features & desktop_protocol::kKnownFeatures;
     window.token = message.header.token;
     window.pixels = reinterpret_cast<const uint32_t*>(info.base);
+    window.surface_capacity_bytes = info.length;
     window.surface_width = message.width;
     window.surface_height = message.height;
     window.width = message.width;
@@ -1125,6 +1155,27 @@ void handle_message(const desktop_protocol::MessageHeader& header) {
     } else if (header.type == desktop_protocol::MessageType::Destroy &&
                header.size == sizeof(desktop_protocol::DestroyMessage)) {
         remove_window(static_cast<uint32_t>(index));
+    } else if (header.type == desktop_protocol::MessageType::ResizeCommit &&
+               header.size == sizeof(desktop_protocol::ResizeCommitMessage)) {
+        const auto& resize =
+            reinterpret_cast<const desktop_protocol::ResizeCommitMessage&>(header);
+        Window& window = g_windows[index];
+        if ((window.client_features & desktop_protocol::kFeatureResize) == 0)
+            return;
+        size_t required = static_cast<size_t>(resize.width) * resize.height *
+                          sizeof(uint32_t);
+        if (resize.width == 0 || resize.height == 0 ||
+            resize.width > desktop_protocol::kMaxSurfaceWidth ||
+            resize.height > desktop_protocol::kMaxSurfaceHeight ||
+            required > window.surface_capacity_bytes ||
+            resize.width != window.width || resize.height != window.height) {
+            return;
+        }
+        window.surface_width = resize.width;
+        window.surface_height = resize.height;
+        render(neutrino::ui::window_chrome(
+            window.x, window.y, static_cast<int32_t>(window.width),
+            static_cast<int32_t>(window.height)).content);
     }
 }
 
@@ -1235,6 +1286,8 @@ void handle_mouse(uint32_t mouse) {
     Rect geometry_old{};
     Rect geometry_new{};
     bool geometry_changed = false;
+    bool resized = false;
+    int32_t resized_index = -1;
     for (size_t i = 0; i < count; ++i) {
         g_cursor_x += events[i].dx;
         g_cursor_y -= events[i].dy;
@@ -1359,6 +1412,14 @@ void handle_mouse(uint32_t mouse) {
             window.height = static_cast<uint32_t>(requested_height);
             geometry_new = window_damage_rect(window);
             geometry_changed = true;
+            resized = true;
+            resized_index = g_resize_index;
+        }
+        if (g_drag_index < 0 && g_resize_index < 0) {
+            Window* focused = g_windows.focused();
+            if (focused != nullptr) {
+                send_pointer(*focused, events[i], left_pressed, left_released);
+            }
         }
         if (left_released) {
             g_drag_index = -1;
@@ -1367,6 +1428,10 @@ void handle_mouse(uint32_t mouse) {
         g_previous_buttons = events[i].buttons;
     }
     Rect new_cursor = cursor_rect();
+    if (resized && resized_index >= 0 &&
+        static_cast<size_t>(resized_index) < g_windows.size()) {
+        send_resize(g_windows[resized_index]);
+    }
     if (geometry_changed) {
         // Recompose the old and new window bounds independently.  Joining
         // them into one rectangle makes a fast diagonal drag repaint every
