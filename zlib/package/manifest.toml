@@ -1,0 +1,5 @@
+[zlib]
+version = "1.4.0"
+strategy = "over_root"
+description = "zlib compression runtime and development library"
+depends = ["base-system"]
