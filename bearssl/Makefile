@@ -28,8 +28,11 @@ CXX ?= g++
 AR  ?= ar
 ZIP ?= zip
 
-BUILD_DIR ?= build
-OUT_DIR ?= out
+SUPPORT_ROOT ?= ../userspace-support
+include $(SUPPORT_ROOT)/target.mk
+COMMON_ARCH_FLAGS := $(PACKAGE_ARCH_FLAGS)
+ARCH_LINK_FLAGS := $(PACKAGE_LINK_FLAGS)
+
 PACKAGE_DIR ?= package
 
 BEARSSL_SRC ?=
@@ -43,7 +46,7 @@ endif
 HAVE_BEARSSL_SOURCE := $(and $(wildcard $(BEARSSL_INC_DIR)/bearssl.h),$(wildcard $(BEARSSL_SOURCE_DIR)))
 
 LIB_DIR := lib
-LOCAL_LIBRARY_DIR := library
+LOCAL_LIBRARY_DIR := $(PACKAGE_LIBRARY_DIR)
 LOCAL_INCLUDE_DIR := include/bearssl
 
 SONAME := libbearssl.so.0
@@ -68,7 +71,6 @@ endif
 PACKAGE_ROOT := $(BUILD_DIR)/pkgroot
 PACKAGE_ZIP := $(OUT_DIR)/$(PACKAGE).zip
 
-COMMON_ARCH_FLAGS := -m64 -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-avx512f
 COMMON_FREESTANDING_FLAGS := -ffreestanding -fno-builtin -fno-stack-protector -nostdlib
 
 BEARSSL_CONFIG_FLAGS := \
@@ -83,11 +85,11 @@ BEARSSL_CONFIG_FLAGS := \
 	-DBR_POWER8=0
 
 CPPFLAGS += -I$(BEARSSL_INC_DIR) -I$(BEARSSL_SOURCE_DIR) $(BEARSSL_CONFIG_FLAGS)
-CFLAGS += -std=c99 -O2 $(COMMON_FREESTANDING_FLAGS) $(COMMON_ARCH_FLAGS) -fPIC -Wall -Wextra
-CXXFLAGS += -O2 $(COMMON_FREESTANDING_FLAGS) $(COMMON_ARCH_FLAGS) -fPIC -Wall -Wextra -Iinclude
-LDFLAGS += -shared -nostdlib
+CFLAGS += -std=c99 -O2 $(COMMON_FREESTANDING_FLAGS) $(COMMON_ARCH_FLAGS) -fPIC -MMD -MP -Wall -Wextra
+CXXFLAGS += -O2 $(COMMON_FREESTANDING_FLAGS) $(COMMON_ARCH_FLAGS) -fPIC -MMD -MP -Wall -Wextra -Iinclude
+LDFLAGS += -shared -nostdlib $(ARCH_LINK_FLAGS) -Wl,--no-undefined
 
-.PHONY: all shared headers package clean check-source check-payload
+.PHONY: all shared headers package clean check-source check-payload FORCE
 
 ifeq ($(HAVE_BEARSSL_SOURCE),)
 PACKAGE_PREREQS := check-payload
@@ -102,6 +104,7 @@ endif
 headers: check-source $(LOCAL_HEADERS)
 
 package: $(PACKAGE_PREREQS) $(PACKAGE_DIR)/manifest.toml | $(OUT_DIR)
+	python3 $(SUPPORT_ROOT)/check-elf.py $(ARCH) $(LOCAL_SHARED_LIBRARY)
 	rm -rf $(PACKAGE_ROOT)
 	mkdir -p $(PACKAGE_ROOT)/include $(PACKAGE_ROOT)/library $(PACKAGE_ROOT)/scripts
 	cp $(LOCAL_INCLUDE_DIR)/bearssl*.h $(PACKAGE_ROOT)/include/
@@ -134,26 +137,26 @@ check-payload:
 $(BUILD_DIR) $(OUT_DIR):
 	mkdir -p $@
 
-$(BUILD_DIR)/bearssl/%.o: $(BEARSSL_SOURCE_DIR)/%.c | check-source $(BUILD_DIR)
+$(BUILD_DIR)/bearssl/%.o: $(BEARSSL_SOURCE_DIR)/%.c $(BUILD_DIR)/build-config | check-source $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/lib/%.o: $(LIB_DIR)/%.cpp | $(BUILD_DIR)
+$(BUILD_DIR)/lib/%.o: $(LIB_DIR)/%.cpp $(BUILD_DIR)/build-config | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(SHARED_LIBRARY): $(BEARSSL_OBJECTS) $(SUPPORT_OBJECTS)
+$(SHARED_LIBRARY): $(BEARSSL_OBJECTS) $(SUPPORT_OBJECTS) $(BUILD_DIR)/build-config
 	@if [[ -z "$(BEARSSL_OBJECTS)" ]]; then \
 		echo "No BearSSL source files found under $(BEARSSL_SOURCE_DIR)." >&2; \
 		false; \
 	fi
-	$(CC) $(LDFLAGS) -Wl,-soname,$(SONAME) $^ -o $@
+	$(CC) $(LDFLAGS) -Wl,-soname,$(SONAME) $(BEARSSL_OBJECTS) $(SUPPORT_OBJECTS) -lgcc -o $@
 
-$(LOCAL_SHARED_LIBRARY): $(SHARED_LIBRARY)
+$(LOCAL_SHARED_LIBRARY): $(SHARED_LIBRARY) FORCE
 	@mkdir -p $(LOCAL_LIBRARY_DIR)
 	cp $< $@
 
-$(LOCAL_LINKER_NAME): $(SHARED_LIBRARY)
+$(LOCAL_LINKER_NAME): $(SHARED_LIBRARY) FORCE
 	@mkdir -p $(LOCAL_LIBRARY_DIR)
 	cp $< $@
 
@@ -163,3 +166,17 @@ $(LOCAL_INCLUDE_DIR)/%.h: $(BEARSSL_INC_DIR)/%.h | check-source
 
 clean:
 	rm -rf $(BUILD_DIR) $(OUT_DIR)
+
+# Rebuild when tools, architecture or flags change, even with reused directories.
+$(BUILD_DIR)/build-config: FORCE | $(BUILD_DIR)
+	$(file >$(BUILD_DIR)/build-config.tmp,$(ARCH)|$(CC)|$(CXX)|$(CPPFLAGS)|$(CFLAGS)|$(CXXFLAGS)|$(LDFLAGS))
+	@cmp -s $@ $@.tmp && rm $@.tmp || mv $@.tmp $@
+
+-include $(BEARSSL_OBJECTS:.o=.d) $(SUPPORT_OBJECTS:.o=.d)
+
+# Runs with the host Linux loader (or qemu-user), not the Neutrino loader.
+.PHONY: check
+check: shared
+	python3 $(SUPPORT_ROOT)/check-elf.py $(ARCH) $(LOCAL_SHARED_LIBRARY)
+	$(CC) -I$(BEARSSL_INC_DIR) tests/known-answer.c -L$(LOCAL_LIBRARY_DIR) -lbearssl -Wl,-rpath,$(abspath $(LOCAL_LIBRARY_DIR)) -o $(BUILD_DIR)/known-answer
+	$(TEST_RUNNER) $(BUILD_DIR)/known-answer
