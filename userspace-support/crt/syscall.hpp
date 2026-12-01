@@ -149,6 +149,17 @@ struct FileMetadata {
 
 static_assert(sizeof(FileMetadata) == 24, "file metadata size mismatch");
 
+struct NeutrinoSystemInfo {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+};
+
+static_assert(sizeof(NeutrinoSystemInfo) == 325,
+              "system information ABI size mismatch");
+
 enum : uint32_t {
     DIR_ENTRY_FLAG_DIRECTORY = 1u << 0,
 };
@@ -380,6 +391,16 @@ static inline long abi_major() {
 
 static inline long abi_minor() {
     return raw_syscall0(SystemCall::AbiMinor);
+}
+
+static inline long system_info(NeutrinoSystemInfo* info) {
+    if (info == nullptr) {
+        return -1;
+    }
+    return raw_syscall2(
+        SystemCall::SystemInfo,
+        static_cast<long>(reinterpret_cast<uintptr_t>(info)),
+        static_cast<long>(sizeof(*info)));
 }
 
 [[noreturn]] static inline void exit(uint16_t code) {

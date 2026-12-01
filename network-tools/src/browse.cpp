@@ -125,6 +125,9 @@ struct TrustStore {
     br_x509_trust_anchor* anchors;
     size_t anchor_count;
     size_t anchor_capacity;
+    uint8_t* storage;
+    size_t storage_size;
+    size_t storage_capacity;
 };
 
 struct HtmlRenderer {
@@ -335,6 +338,25 @@ void append_cstr(char* dest, const char* src, size_t capacity) {
     dest[length] = '\0';
 }
 
+const char* browser_user_agent() {
+    static char value[224]{};
+    if (value[0] != 0) {
+        return value;
+    }
+    NeutrinoSystemInfo info{};
+    const bool have_info = system_info(&info) == 0;
+    strlcpy(value, "neutrino-browse/0.1 (Neutrino ", sizeof(value));
+    append_cstr(value,
+                have_info && info.release[0] ? info.release : "unknown",
+                sizeof(value));
+    append_cstr(value, "; ", sizeof(value));
+    append_cstr(value,
+                have_info && info.machine[0] ? info.machine : "x86_64",
+                sizeof(value));
+    append_cstr(value, ")", sizeof(value));
+    return value;
+}
+
 bool buffer_reserve(Buffer& buffer, size_t required) {
     if (required <= buffer.capacity) {
         return true;
@@ -352,6 +374,9 @@ bool buffer_reserve(Buffer& buffer, size_t required) {
     }
     if (buffer.size != 0 && buffer.data != nullptr) {
         memcpy(new_data, buffer.data, buffer.size);
+    }
+    if (buffer.data != nullptr) {
+        unmap(buffer.data, buffer.capacity);
     }
     buffer.data = new_data;
     buffer.capacity = new_capacity;
@@ -496,11 +521,23 @@ void document_trim_empty_tail(BrowserDocument& doc) {
     }
 }
 
-void* alloc_persistent_bytes(size_t size) {
-    if (size == 0) {
-        size = 1;
-    }
-    return map_anonymous(size, MAP_WRITE);
+bool trust_store_prepare_storage(TrustStore& store, size_t capacity) {
+    if (store.storage != nullptr) return capacity <= store.storage_capacity;
+    if (capacity == 0) capacity = 1;
+    store.storage = static_cast<uint8_t*>(map_anonymous(capacity, MAP_WRITE));
+    if (store.storage == nullptr) return false;
+    store.storage_size = 0;
+    store.storage_capacity = capacity;
+    return true;
+}
+
+void* alloc_persistent_bytes(TrustStore& store, size_t size) {
+    if (size == 0) size = 1;
+    if (store.storage == nullptr || size > store.storage_capacity - store.storage_size)
+        return nullptr;
+    void* result = store.storage + store.storage_size;
+    store.storage_size += size;
+    return result;
 }
 
 bool load_file(const char* path, Buffer& out) {
@@ -555,6 +592,10 @@ bool trust_store_reserve(TrustStore& store, size_t required) {
         memcpy(new_anchors,
                store.anchors,
                store.anchor_count * sizeof(br_x509_trust_anchor));
+    }
+    if (store.anchors != nullptr) {
+        unmap(store.anchors,
+              store.anchor_capacity * sizeof(br_x509_trust_anchor));
     }
     store.anchors = new_anchors;
     store.anchor_capacity = new_capacity;
@@ -611,17 +652,20 @@ bool append_trust_anchor_from_der(TrustStore& store, const uint8_t* der, size_t 
     br_x509_decoder_init(&decoder, dn_append, &dn);
     br_x509_decoder_push(&decoder, der, der_len);
     if (br_x509_decoder_last_error(&decoder) != 0) {
+        if (dn.data != nullptr) unmap(dn.data, dn.capacity);
         print_line("browse: x509 decode failed");
         return false;
     }
 
     br_x509_pkey* key = br_x509_decoder_get_pkey(&decoder);
     if (key == nullptr || dn.size == 0) {
+        if (dn.data != nullptr) unmap(dn.data, dn.capacity);
         print_line("browse: x509 missing key or dn");
         return false;
     }
 
     if (!trust_store_reserve(store, store.anchor_count + 1)) {
+        if (dn.data != nullptr) unmap(dn.data, dn.capacity);
         print_line("browse: trust_store_reserve failed");
         return false;
     }
@@ -629,8 +673,9 @@ bool append_trust_anchor_from_der(TrustStore& store, const uint8_t* der, size_t 
     br_x509_trust_anchor anchor{};
     anchor.flags = br_x509_decoder_isCA(&decoder) ? BR_X509_TA_CA : 0;
 
-    auto* dn_copy = static_cast<unsigned char*>(alloc_persistent_bytes(dn.size));
+    auto* dn_copy = static_cast<unsigned char*>(alloc_persistent_bytes(store, dn.size));
     if (dn_copy == nullptr) {
+        if (dn.data != nullptr) unmap(dn.data, dn.capacity);
         print_line("browse: dn alloc failed");
         return false;
     }
@@ -640,9 +685,10 @@ bool append_trust_anchor_from_der(TrustStore& store, const uint8_t* der, size_t 
     anchor.pkey.key_type = key->key_type;
 
     if (key->key_type == BR_KEYTYPE_RSA) {
-        auto* n_copy = static_cast<unsigned char*>(alloc_persistent_bytes(key->key.rsa.nlen));
-        auto* e_copy = static_cast<unsigned char*>(alloc_persistent_bytes(key->key.rsa.elen));
+        auto* n_copy = static_cast<unsigned char*>(alloc_persistent_bytes(store, key->key.rsa.nlen));
+        auto* e_copy = static_cast<unsigned char*>(alloc_persistent_bytes(store, key->key.rsa.elen));
         if (n_copy == nullptr || e_copy == nullptr) {
+            if (dn.data != nullptr) unmap(dn.data, dn.capacity);
             print_line("browse: rsa alloc failed");
             return false;
         }
@@ -653,8 +699,9 @@ bool append_trust_anchor_from_der(TrustStore& store, const uint8_t* der, size_t 
         anchor.pkey.key.rsa.e = e_copy;
         anchor.pkey.key.rsa.elen = key->key.rsa.elen;
     } else if (key->key_type == BR_KEYTYPE_EC) {
-        auto* q_copy = static_cast<unsigned char*>(alloc_persistent_bytes(key->key.ec.qlen));
+        auto* q_copy = static_cast<unsigned char*>(alloc_persistent_bytes(store, key->key.ec.qlen));
         if (q_copy == nullptr) {
+            if (dn.data != nullptr) unmap(dn.data, dn.capacity);
             print_line("browse: ec alloc failed");
             return false;
         }
@@ -663,11 +710,13 @@ bool append_trust_anchor_from_der(TrustStore& store, const uint8_t* der, size_t 
         anchor.pkey.key.ec.q = q_copy;
         anchor.pkey.key.ec.qlen = key->key.ec.qlen;
     } else {
+        if (dn.data != nullptr) unmap(dn.data, dn.capacity);
         print_line("browse: unsupported key type");
         return false;
     }
 
     store.anchors[store.anchor_count++] = anchor;
+    if (dn.data != nullptr) unmap(dn.data, dn.capacity);
     print_line("browse: trust anchor appended");
     return true;
 }
@@ -682,6 +731,15 @@ bool load_trust_store(TrustStore& store) {
         return false;
     }
     print_line("browse: pem file loaded");
+
+    // Persistent trust-anchor names and public keys are smaller than their
+    // PEM representation.  Keep them in one arena: using one VM mapping per
+    // field exhausts Neutrino's per-process VMA table on a full CA bundle.
+    if (!trust_store_prepare_storage(store, pem_bytes.size)) {
+        if (pem_bytes.data != nullptr) unmap(pem_bytes.data, pem_bytes.capacity);
+        print_line("browse: trust store storage alloc failed");
+        return false;
+    }
 
     br_pem_decoder_context pem{};
     br_pem_decoder_init(&pem);
@@ -729,6 +787,8 @@ bool load_trust_store(TrustStore& store) {
         }
     }
     print_line("browse: load_trust_store done");
+    if (pem_ctx.der.data != nullptr) unmap(pem_ctx.der.data, pem_ctx.der.capacity);
+    if (pem_bytes.data != nullptr) unmap(pem_bytes.data, pem_bytes.capacity);
     return store.anchor_count != 0;
 }
 
@@ -967,7 +1027,7 @@ bool send_http_request(Stream& stream, const Url& url) {
                                      request.header_count, "Host", host) ||
         !userspace::http::add_header(request.headers, userspace::http::kMaxHeaders,
                                      request.header_count, "User-Agent",
-                                     "neutrino-browse/0.1") ||
+                                     browser_user_agent()) ||
         !userspace::http::add_header(request.headers, userspace::http::kMaxHeaders,
                                      request.header_count, "Accept",
                                      "text/html, text/plain, */*") ||
