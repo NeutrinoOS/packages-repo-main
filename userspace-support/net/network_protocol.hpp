@@ -33,6 +33,7 @@ enum MessageType : uint16_t {
     kBindTcpRequest = 4,
     kSendTcpRequest = 5,
     kUnbindUdpRequest = 6,
+    kUnbindTcpRequest = 7,
     kBindUdpResponse = 0x8001,
     kSendUdpResponse = 0x8002,
     kUdpPacketEvent = 0x8003,
@@ -181,6 +182,11 @@ struct BindTcpResponse {
     uint16_t reserved;
 };
 
+struct UnbindTcpRequest {
+    uint16_t port;
+    uint16_t reserved;
+};
+
 struct SendTcpRequest {
     uint16_t source_port;
     uint16_t destination_port;
@@ -246,6 +252,7 @@ struct Message {
         IcmpEchoReplyEvent icmp_event;
         BindTcpRequest bind_tcp_request;
         BindTcpResponse bind_tcp_response;
+        UnbindTcpRequest unbind_tcp_request;
         SendTcpRequest send_tcp_request;
         TcpSegmentEvent tcp_event;
     };

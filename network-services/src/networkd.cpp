@@ -585,6 +585,18 @@ void handle_tcp_bind_request(ServerContext& ctx,
                         networkd_protocol::kBindTcpResponse);
 }
 
+void handle_tcp_unbind_request(
+    ServerContext& ctx,
+    const networkd_protocol::UnbindTcpRequest& request) {
+    if (request.port == 0) {
+        return;
+    }
+    Binding* binding = find_binding(ctx, kBindingProtocolTcp, request.port);
+    if (binding != nullptr) {
+        release_binding(*binding);
+    }
+}
+
 void handle_send_request(ServerContext& ctx,
                          const networkd_protocol::SendUdpRequest& request) {
     if (request.source_port == 0 ||
@@ -751,6 +763,8 @@ bool poll_control(ServerContext& ctx) {
             handle_udp_unbind_request(ctx, message->unbind_request);
         } else if (message->type == networkd_protocol::kBindTcpRequest) {
             handle_tcp_bind_request(ctx, message->bind_tcp_request);
+        } else if (message->type == networkd_protocol::kUnbindTcpRequest) {
+            handle_tcp_unbind_request(ctx, message->unbind_tcp_request);
         } else if (message->type == networkd_protocol::kSendUdpRequest) {
             handle_send_request(ctx, message->send_request);
         } else if (message->type == networkd_protocol::kSendTcpRequest) {

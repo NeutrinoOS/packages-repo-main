@@ -110,6 +110,7 @@ struct ServerContext {
     ClientPort client_ports[kMaxClientPorts];
     PendingConnect pending_connects[kMaxPendingConnects];
     uint32_t next_connection_id;
+    uint16_t next_ephemeral_port;
 };
 
 void print(const char* text) {
@@ -517,10 +518,19 @@ void release_client_port(ServerContext& ctx, uint16_t port) {
         return;
     }
     client_port->binding_in_progress = false;
-    if (client_port->bound) {
-        return;
+    if (client_port->bound && ctx.networkd_server_pipe != 0) {
+        networkd_protocol::Message message{};
+        networkd_protocol::init_message(
+            message, networkd_protocol::kUnbindTcpRequest);
+        message.unbind_tcp_request.port = port;
+        if (!networkd_protocol::write_message(ctx.networkd_server_pipe, message)) {
+            // Keep the local record when networkd may still own the binding;
+            // forgetting only one side would make a later bind fail as busy.
+            return;
+        }
     }
     client_port->in_use = false;
+    client_port->bound = false;
     client_port->port = 0;
 }
 
@@ -655,25 +665,20 @@ bool is_outbound_port_busy(ServerContext& ctx, uint16_t port) {
 }
 
 uint16_t choose_client_port(ServerContext& ctx) {
-    for (uint32_t port = kEphemeralPortStart; port <= kEphemeralPortEnd; ++port) {
-        if (find_client_port(ctx, static_cast<uint16_t>(port)) != nullptr) {
-            continue;
-        }
-        if (!is_outbound_port_busy(ctx, static_cast<uint16_t>(port))) {
-            return static_cast<uint16_t>(port);
-        }
+    if (ctx.next_ephemeral_port < kEphemeralPortStart ||
+        ctx.next_ephemeral_port > kEphemeralPortEnd) {
+        ctx.next_ephemeral_port = kEphemeralPortStart;
     }
-
-    // Prefer a fresh source port before reusing a cached bound port. Reusing
-    // the same local port immediately after closing a connection to the same
-    // peer recreates the same 4-tuple and can stall reconnects during redirects.
-    for (size_t i = 0; i < kMaxClientPorts; ++i) {
-        ClientPort& port = ctx.client_ports[i];
-        if (port.in_use &&
-            port.bound &&
-            !port.binding_in_progress &&
-            !is_outbound_port_busy(ctx, port.port)) {
-            return port.port;
+    constexpr uint32_t port_count =
+        static_cast<uint32_t>(kEphemeralPortEnd) - kEphemeralPortStart + 1;
+    for (uint32_t attempt = 0; attempt < port_count; ++attempt) {
+        const uint16_t port = ctx.next_ephemeral_port;
+        ctx.next_ephemeral_port = port == kEphemeralPortEnd
+            ? kEphemeralPortStart
+            : static_cast<uint16_t>(port + 1);
+        if (find_client_port(ctx, port) == nullptr &&
+            !is_outbound_port_busy(ctx, port)) {
+            return port;
         }
     }
 
