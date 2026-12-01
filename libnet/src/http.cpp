@@ -321,6 +321,64 @@ bool url_to_string(const Url& url, char* out, size_t out_size) {
     return true;
 }
 
+bool normalize_url_path(const char* input, char* output, size_t capacity) {
+    if (input == nullptr || output == nullptr || capacity < 2 || input[0] != '/') {
+        return false;
+    }
+    size_t used = 1;
+    output[0] = '/';
+    output[1] = '\0';
+    const char* cursor = input + 1;
+    const size_t input_length = strlen(input);
+    const bool trailing_slash = input_length > 1 && input[input_length - 1] == '/';
+    while (*cursor != '\0') {
+        while (*cursor == '/') ++cursor;
+        const char* segment = cursor;
+        while (*cursor != '\0' && *cursor != '/') ++cursor;
+        const size_t length = static_cast<size_t>(cursor - segment);
+        if (length == 0 || (length == 1 && segment[0] == '.')) continue;
+        if (length == 2 && segment[0] == '.' && segment[1] == '.') {
+            if (used > 1) {
+                if (output[used - 1] == '/') --used;
+                while (used > 1 && output[used - 1] != '/') --used;
+                output[used] = '\0';
+            }
+            continue;
+        }
+        if (used > 1 && output[used - 1] != '/') {
+            if (used + 1 >= capacity) return false;
+            output[used++] = '/';
+        }
+        if (length >= capacity - used) return false;
+        memcpy(output + used, segment, length);
+        used += length;
+        output[used] = '\0';
+    }
+    if (trailing_slash && used > 1 && output[used - 1] != '/') {
+        if (used + 1 >= capacity) return false;
+        output[used++] = '/';
+        output[used] = '\0';
+    }
+    return true;
+}
+
+bool set_relative_path_and_query(Url& url, const char* path_and_query) {
+    const char* query = path_and_query;
+    while (*query != '\0' && *query != '?' && *query != '#') ++query;
+    char raw_path[kMaxPath]{};
+    copy_range(raw_path, sizeof(raw_path), path_and_query, query);
+    char normalized[kMaxPath]{};
+    if (!normalize_url_path(raw_path, normalized, sizeof(normalized))) return false;
+    strlcpy(url.path, normalized, sizeof(url.path));
+    url.query[0] = '\0';
+    if (*query == '?') {
+        const char* query_end = query + 1;
+        while (*query_end != '\0' && *query_end != '#') ++query_end;
+        copy_range(url.query, sizeof(url.query), query + 1, query_end);
+    }
+    return true;
+}
+
 bool build_redirect_url(const Url& current,
                         const char* location,
                         char* out,
@@ -342,9 +400,16 @@ bool build_redirect_url(const Url& current,
     }
     if (location[0] == '/') {
         Url root = current;
-        copy_range(root.path, sizeof(root.path), location, location + strlen(location));
-        root.query[0] = '\0';
+        if (!set_relative_path_and_query(root, location)) return false;
         return url_to_string(root, out, out_size);
+    }
+
+    if (location[0] == '?') {
+        Url query_only = current;
+        const char* query_end = location + 1;
+        while (*query_end != '\0' && *query_end != '#') ++query_end;
+        copy_range(query_only.query, sizeof(query_only.query), location + 1, query_end);
+        return url_to_string(query_only, out, out_size);
     }
 
     Url relative = current;
@@ -354,14 +419,15 @@ bool build_redirect_url(const Url& current,
     }
     char base[kMaxPath];
     copy_range(base, sizeof(base), relative.path, slash);
-    if (strlen(base) + strlen(location) >= sizeof(relative.path)) {
+    char combined[kMaxPath]{};
+    if (strlen(base) + strlen(location) >= sizeof(combined)) {
         return false;
     }
-    copy_range(relative.path, sizeof(relative.path), base, base + strlen(base));
-    if (!append_cstr(relative.path, sizeof(relative.path), location)) {
+    copy_range(combined, sizeof(combined), base, base + strlen(base));
+    if (!append_cstr(combined, sizeof(combined), location)) {
         return false;
     }
-    relative.query[0] = '\0';
+    if (!set_relative_path_and_query(relative, combined)) return false;
     return url_to_string(relative, out, out_size);
 }
 
