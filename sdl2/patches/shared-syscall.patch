@@ -1,0 +1,23 @@
+--- a/src/core/neutrino/SDL_neutrino.h
++++ b/src/core/neutrino/SDL_neutrino.h
+@@ -3,6 +3,7 @@
+ 
+ #include <stddef.h>
+ #include <stdint.h>
++#include <neutrino_syscall.h>
+ 
+ #include "../../../../../userspace-support/desktop_protocol.h"
+ 
+@@ -69,11 +70,7 @@
+ typedef NeutrinoDesktopKeyboardMessage N_KeyboardMessage;
+ 
+ static inline long N_Syscall(long number, long a, long b, long c, long d) {
+-    register long r10 __asm__("r10") = d; long result;
+-    __asm__ volatile("syscall" : "=a"(result)
+-                     : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10)
+-                     : "rcx", "r11", "memory");
+-    return result;
++    return neutrino_raw_syscall4(number, a, b, c, d);
+ }
+ static inline long N_Open(uint32_t type, uint64_t a, uint64_t b, uint64_t c) {
+     return N_Syscall(N_OPEN, type, (long)a, (long)b, (long)c);

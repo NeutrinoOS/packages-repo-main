@@ -1,23 +1,32 @@
 SHELL := /bin/bash
 
 PACKAGE := sdl2
-VERSION := 0.1.5
+VERSION := 0.2.0
 NEUTRINO_ROOT ?= ../../neutrino
-BUILD_DIR ?= build
-OUT_DIR ?= out
+include ../userspace-support/target.mk
 STAGE_ROOT := $(OUT_DIR)/usr
 SOURCE_DIR ?= src
 PACKAGE_ROOT := $(BUILD_DIR)/pkgroot
-NEUTRINO_CC := $(abspath $(NEUTRINO_ROOT)/userspace/newlib-port/neutrino-cc)
+NEUTRINO_CC := $(abspath $(BUILD_DIR)/neutrino-cc)
+READELF := $(PACKAGE_TOOL_PREFIX)-readelf
+NM := $(PACKAGE_TOOL_PREFIX)-nm
 
 .PHONY: all configure compile verify package clean
 
 all: compile
 
 configure:
-	NEUTRINO_CC=$(NEUTRINO_CC) cmake -S $(SOURCE_DIR) -B $(BUILD_DIR)/sdl2 \
+	@if patch -d $(SOURCE_DIR) -p1 --dry-run --forward < patches/shared-syscall.patch >/dev/null 2>&1; then \
+		patch -d $(SOURCE_DIR) -p1 --forward < patches/shared-syscall.patch; \
+	elif ! patch -d $(SOURCE_DIR) -p1 --dry-run --reverse < patches/shared-syscall.patch >/dev/null 2>&1; then \
+		echo "SDL2 Neutrino syscall patch does not match the source tree" >&2; exit 1; \
+	fi
+	python3 $(NEUTRINO_ROOT)/userspace/newlib-port/write-cc-launcher.py $(NEUTRINO_CC) --arch $(ARCH) --sysroot $(NEUTRINO_SYSROOT) --target $(NEUTRINO_TARGET) --compiler $(PACKAGE_TOOL_PREFIX)-gcc
+	ARCH=$(ARCH) NEUTRINO_TOOL_PREFIX=$(PACKAGE_TOOL_PREFIX) NEUTRINO_CC=$(NEUTRINO_CC) cmake -S $(SOURCE_DIR) -B $(BUILD_DIR)/sdl2 \
 		-DCMAKE_TOOLCHAIN_FILE=$(abspath cmake/neutrino-toolchain.cmake) \
+		-DNEUTRINO_ARCH=$(ARCH) -DNEUTRINO_COMPILER=$(NEUTRINO_CC) -DNEUTRINO_TOOL_PREFIX=$(PACKAGE_TOOL_PREFIX) \
 		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/ \
+		-DCMAKE_C_FLAGS="-I$(abspath $(NEUTRINO_ROOT)/userspace/newlib-port)" \
 		-DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
 		-DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
 		-DCMAKE_INSTALL_LIBDIR=library -DCMAKE_INSTALL_INCLUDEDIR=include \
@@ -40,32 +49,23 @@ compile: configure
 
 verify: compile
 	@test -f $(STAGE_ROOT)/library/libSDL2.so
-	@x86_64-elf-readelf -h $(STAGE_ROOT)/library/libSDL2-2.0.so.0 | \
-		awk '/Type:/ { if ($$2 != "DYN") exit 1 }'
-	@x86_64-elf-readelf -d $(STAGE_ROOT)/library/libSDL2-2.0.so.0 | \
+	python3 ../userspace-support/check-elf.py --readelf=$(READELF) $(ARCH) $(STAGE_ROOT)/library/libSDL2-2.0.so.0
+	@$(READELF) -d $(STAGE_ROOT)/library/libSDL2-2.0.so.0 | \
 		grep -q 'Library soname: \[libSDL2-2.0.so.0\]'
 	@for symbol in SDL_Init SDL_CreateWindow SDL_PollEvent SDL_OpenAudioDevice; do \
-		x86_64-elf-nm -D --defined-only \
+		$(NM) -D --defined-only \
 			$(STAGE_ROOT)/library/libSDL2-2.0.so.0 | \
 			awk '{ print $$3 }' | grep -qx "$$symbol" || { \
 				echo "Missing exported SDL2 symbol: $$symbol" >&2; exit 1; \
 			}; \
 	done
 	@for symbol in NEUTRINO_bootstrap NEUTRINOAUDIO_bootstrap; do \
-		x86_64-elf-nm --defined-only \
+		$(NM) --defined-only \
 			$(STAGE_ROOT)/library/libSDL2-2.0.so.0 | \
 			awk '{ print $$3 }' | grep -qx "$$symbol" || { \
 				echo "Missing compiled Neutrino SDL2 driver: $$symbol" >&2; exit 1; \
 			}; \
 	done
-	@bad_relocations="$$(x86_64-elf-readelf -rW \
-		$(STAGE_ROOT)/library/libSDL2-2.0.so.0 | \
-		awk '/R_X86_64_/ && $$3 != "R_X86_64_RELATIVE" && \
-		     $$3 != "R_X86_64_64" && $$3 != "R_X86_64_GLOB_DAT" && \
-		     $$3 != "R_X86_64_JUMP_SLOT" { print $$3 }' | sort -u)"; \
-	if [[ -n "$$bad_relocations" ]]; then \
-		echo "Unsupported SDL2 relocations: $$bad_relocations" >&2; exit 1; \
-	fi
 
 package: verify
 	rm -rf $(PACKAGE_ROOT)
