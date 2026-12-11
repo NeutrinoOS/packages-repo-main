@@ -1,5 +1,5 @@
 [network-tools]
-version = "2.5.0"
+version = "3.0.0"
 strategy = "over_root"
 description = "Network clients and diagnostics for Neutrino"
 depends = ["base-system", "bearssl", "ca-certificates", "network-services", "libnet"]

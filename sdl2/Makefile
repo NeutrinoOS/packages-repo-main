@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 
 PACKAGE := sdl2
-VERSION := 0.2.0
+VERSION := 1.0.0
 NEUTRINO_ROOT ?= ../../neutrino
 include ../userspace-support/target.mk
 STAGE_ROOT := $(OUT_DIR)/usr
@@ -16,11 +16,13 @@ NM := $(PACKAGE_TOOL_PREFIX)-nm
 all: compile
 
 configure:
-	@if patch -d $(SOURCE_DIR) -p1 --dry-run --forward < patches/shared-syscall.patch >/dev/null 2>&1; then \
-		patch -d $(SOURCE_DIR) -p1 --forward < patches/shared-syscall.patch; \
-	elif ! patch -d $(SOURCE_DIR) -p1 --dry-run --reverse < patches/shared-syscall.patch >/dev/null 2>&1; then \
-		echo "SDL2 Neutrino syscall patch does not match the source tree" >&2; exit 1; \
-	fi
+	@for patch_file in patches/shared-syscall.patch patches/syscall-errors.patch; do \
+		if patch -d $(SOURCE_DIR) -p1 --dry-run --forward < "$$patch_file" >/dev/null 2>&1; then \
+			patch -d $(SOURCE_DIR) -p1 --forward < "$$patch_file"; \
+		elif ! patch -d $(SOURCE_DIR) -p1 --dry-run --reverse < "$$patch_file" >/dev/null 2>&1; then \
+			echo "SDL2 Neutrino patch does not match the source tree: $$patch_file" >&2; exit 1; \
+		fi; \
+	done
 	python3 $(NEUTRINO_ROOT)/userspace/newlib-port/write-cc-launcher.py $(NEUTRINO_CC) --arch $(ARCH) --sysroot $(NEUTRINO_SYSROOT) --target $(NEUTRINO_TARGET) --compiler $(PACKAGE_TOOL_PREFIX)-gcc
 	ARCH=$(ARCH) NEUTRINO_TOOL_PREFIX=$(PACKAGE_TOOL_PREFIX) NEUTRINO_CC=$(NEUTRINO_CC) cmake -S $(SOURCE_DIR) -B $(BUILD_DIR)/sdl2 \
 		-DCMAKE_TOOLCHAIN_FILE=$(abspath cmake/neutrino-toolchain.cmake) \

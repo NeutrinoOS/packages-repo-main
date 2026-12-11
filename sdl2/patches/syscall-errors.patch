@@ -1,0 +1,11 @@
+--- a/src/audio/neutrino/SDL_neutrinoaudio.c
++++ b/src/audio/neutrino/SDL_neutrinoaudio.c
+@@ -42,7 +42,7 @@
+                                _this->spec.size - offset);
+         if (written > 0) {
+             offset += (size_t)written;
+-        } else if (written == 0 || written == -2) {
++        } else if (written == 0 || written == -NEUTRINO_EAGAIN) {
+             SDL_Delay(1);
+         } else {
+             SDL_OpenedAudioDeviceDisconnected(_this);

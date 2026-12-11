@@ -88,3 +88,5 @@ $(OUT_DIR):
 	mkdir -p $@
 clean:
 	rm -rf $(BUILD_DIR) $(OUT_DIR)
+
+$(LEGACY_LIBC_OBJECTS) $(addprefix $(BUILD_DIR)/legacy/src/,$(addsuffix .o,$(CPP_PROGRAMS))): $(SUPPORT_ROOT)/crt/syscall.hpp $(SUPPORT_ROOT)/crt/neutrino/error.h

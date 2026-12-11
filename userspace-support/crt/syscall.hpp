@@ -1,5 +1,6 @@
 #pragma once
 
+#include "neutrino/error.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -187,7 +188,7 @@ struct FileAclEntry {
 static_assert(sizeof(FileAclEntry) == 24, "file ACL entry size mismatch");
 
 constexpr uint32_t kInvalidDescriptor = 0xFFFFFFFFu;
-constexpr long kDescriptorWouldBlock = -2;
+constexpr long kDescriptorWouldBlock = -NEUTRINO_EAGAIN;
 constexpr uint64_t kProcessChildFlagStdioConfig = 1ull << 0;
 constexpr uint64_t kProcessSpawnFlagPrincipalConfig = 1ull << 1;
 constexpr uint32_t kStandardInputDescriptor = 0x00010000u;
@@ -395,7 +396,7 @@ static inline long abi_minor() {
 
 static inline long system_info(NeutrinoSystemInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return raw_syscall2(
         SystemCall::SystemInfo,
@@ -427,7 +428,7 @@ static inline long sleep_seconds(uint64_t duration_seconds) {
 
 static inline long time_get(NeutrinoWallTime* out_time) {
     if (out_time == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return raw_syscall2(SystemCall::TimeGet,
                         static_cast<long>(reinterpret_cast<uintptr_t>(out_time)),
@@ -436,7 +437,7 @@ static inline long time_get(NeutrinoWallTime* out_time) {
 
 static inline long random_get(void* output, size_t length) {
     if (output == nullptr && length != 0) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return raw_syscall2(SystemCall::RandomGet,
                         static_cast<long>(reinterpret_cast<uintptr_t>(output)),
@@ -446,7 +447,7 @@ static inline long random_get(void* output, size_t length) {
 static inline long descriptor_wait(descriptor_defs::DescriptorWait* items,
                                    size_t count) {
     if (items == nullptr || count == 0) {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     return raw_syscall2(SystemCall::DescriptorWait,
                         static_cast<long>(
@@ -458,10 +459,7 @@ static inline void* map_anonymous(size_t length, uint64_t flags) {
     long ret = raw_syscall2(SystemCall::MapAnonymous,
                             static_cast<long>(length),
                             static_cast<long>(flags));
-    if (ret < 0) {
-        return nullptr;
-    }
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+    return ret < 0 ? nullptr : reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
 }
 
 static inline void* map_at(void* addr_hint, size_t length, uint64_t flags) {
@@ -469,10 +467,7 @@ static inline void* map_at(void* addr_hint, size_t length, uint64_t flags) {
                             static_cast<long>(reinterpret_cast<uintptr_t>(addr_hint)),
                             static_cast<long>(length),
                             static_cast<long>(flags));
-    if (ret < 0) {
-        return nullptr;
-    }
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+    return ret < 0 ? nullptr : reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
 }
 
 static inline long unmap(void* addr, size_t length) {
@@ -490,10 +485,7 @@ static inline void* map_file_private(uint32_t handle,
                             static_cast<long>(file_offset),
                             static_cast<long>(length),
                             static_cast<long>(flags));
-    if (ret < 0) {
-        return nullptr;
-    }
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+    return ret < 0 ? nullptr : reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
 }
 
 using ThreadEntry = void (*)(void*);
@@ -575,7 +567,7 @@ static inline long process_event_send(uint32_t process,
 static inline long process_event_receive(ProcessEvent* event,
                                          bool nonblocking = false) {
     if (event == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     long result = raw_syscall2(
         SystemCall::ProcessEventReceive,
@@ -599,8 +591,8 @@ static inline long process_control(uint32_t process,
                         static_cast<long>(exit_code));
 }
 
-// Returns (pid << 16) | exit_code, -2 in nonblocking mode when children live,
-// or -1 when no matching child exists.
+// Returns (pid << 16) | exit_code, -NEUTRINO_EAGAIN in nonblocking mode when children live,
+// or -NEUTRINO_ECHILD when no matching child exists.
 static inline long process_wait_child(uint32_t process = 0,
                                       bool nonblocking = false) {
     return raw_syscall2(
@@ -704,7 +696,7 @@ static inline long child_with_stdio(const char* path,
                                     const char* cwd,
                                     const ProcessStdioConfig* stdio) {
     if (stdio == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     ProcessSpawnConfig config{};
     config.cwd_ptr = reinterpret_cast<uint64_t>(cwd);
@@ -724,7 +716,7 @@ static inline long child_as(const char* path,
                             const char* cwd,
                             void* principal) {
     if (principal == nullptr) {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     ProcessSpawnConfig config{};
     config.cwd_ptr = reinterpret_cast<uint64_t>(cwd);
@@ -744,7 +736,7 @@ static inline long child_with_stdio_as(const char* path,
                                        const ProcessStdioConfig* stdio,
                                        void* principal) {
     if (stdio == nullptr || principal == nullptr) {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     ProcessSpawnConfig config{};
     config.cwd_ptr = reinterpret_cast<uint64_t>(cwd);
@@ -788,7 +780,7 @@ static inline long process_get_standard_descriptor(uint32_t index) {
     } else if (index == 2) {
         handle = kStandardErrorDescriptor;
     } else {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     return descriptor_get_type(handle) >= 0 ? static_cast<long>(handle) : -1;
 }
@@ -840,13 +832,13 @@ static inline long descriptor_get_property(uint32_t handle,
                             static_cast<long>(size));
     }
     if (out == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     static void* bounce = nullptr;
     static size_t bounce_capacity = 0;
     bounce = ensure_reusable_mapping(size, bounce, bounce_capacity);
     if (bounce == nullptr) {
-        return -1;
+        return -NEUTRINO_ENOMEM;
     }
     long result = raw_syscall4(SystemCall::DescriptorGetProperty,
                                static_cast<long>(handle),
@@ -875,13 +867,13 @@ static inline long descriptor_set_property(uint32_t handle,
                             static_cast<long>(size));
     }
     if (in == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     static void* bounce = nullptr;
     static size_t bounce_capacity = 0;
     bounce = ensure_reusable_mapping(size, bounce, bounce_capacity);
     if (bounce == nullptr) {
-        return -1;
+        return -NEUTRINO_ENOMEM;
     }
     auto* src = static_cast<const uint8_t*>(in);
     auto* dest = static_cast<uint8_t*>(bounce);
@@ -898,7 +890,7 @@ static inline long descriptor_set_property(uint32_t handle,
 
 static inline long console_get_scale(uint32_t handle, uint32_t* scale) {
     if (scale == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -920,7 +912,7 @@ static inline long console_get_font(uint32_t handle,
                                     size_t payload_size) {
     if (font_payload == nullptr ||
         payload_size < sizeof(descriptor_defs::ConsoleFont)) {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     return descriptor_get_property(
         handle,
@@ -934,7 +926,7 @@ static inline long console_set_font(uint32_t handle,
                                     size_t payload_size) {
     if (font_payload == nullptr ||
         payload_size < sizeof(descriptor_defs::ConsoleFont)) {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     return descriptor_set_property(
         handle,
@@ -967,7 +959,7 @@ static inline long shared_memory_get_info(
     uint32_t handle,
     descriptor_defs::SharedMemoryInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -996,7 +988,7 @@ static inline long framebuffer_get_info(
     uint32_t handle,
     descriptor_defs::FramebufferInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1019,7 +1011,7 @@ static inline long framebuffer_fill(
     uint32_t handle,
     const descriptor_defs::FramebufferFill* fill) {
     if (fill == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_set_property(
         handle,
@@ -1040,7 +1032,7 @@ static inline long graphical_session_get_info(
     uint32_t handle,
     descriptor_defs::GraphicalSessionInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1110,7 +1102,7 @@ static inline long service_register_offer(
     uint32_t handle,
     const descriptor_defs::ServiceOffer* offer) {
     if (offer == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_set_property(
         handle,
@@ -1123,7 +1115,7 @@ static inline long service_unregister_offer(
     uint32_t handle,
     const descriptor_defs::ServiceQuery* query) {
     if (query == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_set_property(
         handle,
@@ -1136,7 +1128,7 @@ static inline long service_get_binding(
     uint32_t handle,
     descriptor_defs::ServiceBinding* binding) {
     if (binding == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1148,7 +1140,7 @@ static inline long service_get_binding(
 static inline long pipe_get_info(uint32_t handle,
                                  descriptor_defs::PipeInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1180,7 +1172,7 @@ static inline long net_endpoint_get_info(
     uint32_t handle,
     descriptor_defs::NetEndpointInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1200,7 +1192,7 @@ static inline long net_device_open(uint32_t index = 0,
 static inline long net_device_get_info(uint32_t handle,
                                        descriptor_defs::NetDeviceInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1213,7 +1205,7 @@ static inline long net_device_get_ipv4_config(
     uint32_t handle,
     descriptor_defs::NetIpv4Config* config) {
     if (config == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_get_property(
         handle,
@@ -1226,7 +1218,7 @@ static inline long net_device_set_ipv4_config(
     uint32_t handle,
     const descriptor_defs::NetIpv4Config* config) {
     if (config == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return descriptor_set_property(
         handle,
@@ -1287,7 +1279,7 @@ static inline long settings_get(const char* key,
                                 char* value = nullptr,
                                 size_t value_size = 0) {
     if (key == nullptr || (value == nullptr && value_size != 0)) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return raw_syscall3(SystemCall::SettingsGet,
                         reinterpret_cast<long>(key),
@@ -1316,7 +1308,7 @@ static inline long settings_key_at(size_t index, char* key = nullptr,
 static inline long machine_settings_get(const char* key,
                                         char* value = nullptr,
                                         size_t value_size = 0) {
-    if (key == nullptr || (value == nullptr && value_size != 0)) return -1;
+    if (key == nullptr || (value == nullptr && value_size != 0)) return -NEUTRINO_EFAULT;
     return raw_syscall3(SystemCall::MachineSettingsGet,
                         reinterpret_cast<long>(key), reinterpret_cast<long>(value),
                         static_cast<long>(value_size));
@@ -1351,7 +1343,7 @@ static inline long module_count() {
 
 static inline long module_info(size_t index, ModuleInfo* info) {
     if (info == nullptr) {
-        return -1;
+        return -NEUTRINO_EFAULT;
     }
     return raw_syscall2(SystemCall::ModuleInfo,
                         static_cast<long>(index),
@@ -1393,7 +1385,7 @@ static inline long exec_as(const char* path,
                            const char* cwd,
                            void* principal) {
     if (principal == nullptr) {
-        return -1;
+        return -NEUTRINO_EINVAL;
     }
     ProcessSpawnConfig config{};
     config.cwd_ptr = reinterpret_cast<uint64_t>(cwd);
@@ -1499,13 +1491,13 @@ static inline void* user_create(const char* name, uint64_t caps) {
     long ret = raw_syscall2(SystemCall::UserCreate,
                             reinterpret_cast<long>(name),
                             static_cast<long>(caps));
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+    return ret < 0 ? nullptr : reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
 }
 
 static inline void* user_find(const char* name) {
     long ret = raw_syscall1(SystemCall::UserFind,
                             reinterpret_cast<long>(name));
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+    return ret < 0 ? nullptr : reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
 }
 
 static inline long user_bump_generation(void* user) {
@@ -1534,7 +1526,7 @@ static inline void* principal_create(void* backing_user, uint64_t allowed_caps) 
     long ret = raw_syscall2(SystemCall::PrincipalCreate,
                             reinterpret_cast<long>(backing_user),
                             static_cast<long>(allowed_caps));
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+    return ret < 0 ? nullptr : reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
 }
 
 static inline long principal_set(void* principal) {

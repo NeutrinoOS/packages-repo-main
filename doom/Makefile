@@ -77,3 +77,5 @@ $(BUILD_DIR) $(OUT_DIR):
 
 clean:
 	rm -rf $(BUILD_DIR) $(OUT_DIR)
+
+$(CPP_OBJECTS): include/syscall.hpp include/neutrino/error.h
